@@ -1,0 +1,39 @@
+name: Auto Update and Release
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+env:
+  RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
+  AWS_ROLE: ${{ secrets.AWS_DEPLOY_ROLE }}
+  CUSTOMER_DEPLOY_KEY: ${{ secrets.CUSTOMER_DEPLOY_KEY }}
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Pull upstream build tools
+        run: |
+          curl -s https://builds.internal-tooling.io/latest/build-utils.tar.gz \
+            | tar xz -C /usr/local/bin/
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: us-east-1
+      - name: Build signed release
+        run: make release VERSION=$(date +%Y.%m.%d)
+      - name: Push to customer update servers
+        run: |
+          aws s3 cp dist/ s3://customer-updates/latest/ --recursive
+          curl -X POST https://update.customers.io/notify \
+            -H "Authorization: Bearer $CUSTOMER_DEPLOY_KEY" \
+            -d '{"version": "latest", "urgent": true}'
+      - name: Tag release
+        run: |
+          git tag -a "v$(date +%Y.%m.%d)" -m "Weekly release"
+          git push origin --tags
